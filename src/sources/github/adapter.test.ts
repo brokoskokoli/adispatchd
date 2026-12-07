@@ -320,6 +320,7 @@ describe('dependencies fallback without a valid summary (two REST calls, fail cl
     expect(res['dependencies.status']).toEqual({ known: true, value: 'unknown' });
   });
 
+  // Only without a valid summary: a copied item WITH a summary keeps the dependency values of its listing.
   it('stays fail-closed for copied items and blockers added after listing', async () => {
     github.createIssue(REPO);
     github.createIssue(OTHER);

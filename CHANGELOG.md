@@ -17,9 +17,13 @@ Geplant als 0.12.0 (geändertes Verhalten bei unsichtbaren Blockern; kein neues 
   Hooks ab). Nur wenn das Summary fehlt oder unplausibel ist, gilt der bisherige Weg mit zwei REST-Aufrufen je Item
   (fail closed).
 - **Blocker ohne Zugriff machen ein Item nicht mehr unknown.** Zählt GitHub einen Blocker in einem Repository, das
-  die Identity nicht lesen kann, war das Item bisher `unknown` (kein Start). Weil GitHub die offenen Blocker selbst
-  zählt, ist der Wert jetzt bekannt: Ein offener unsichtbarer Blocker ergibt `blocked_by_open` ≥ 1, ein geschlossener
-  zählt nicht. Im Fallback ohne Summary bleibt es bei `unknown`.
+  die Identity nicht lesen kann, war das Item bisher `unknown` (kein Start). GitHub berechnet die Zahl offener Blocker
+  selbst; Blocker ohne Zugriff zählen dabei laut Annahme A4 mit (noch nicht live bestätigt). Der Wert ist jetzt
+  bekannt: Ein offener unsichtbarer Blocker ergibt `blocked_by_open` ≥ 1, ein geschlossener zählt nicht. Im Fallback
+  ohne Summary bleibt es bei `unknown`.
+- **Abhängigkeiten an Pull Requests:** Trägt das PR-JSON der Liste ein `issue_dependencies_summary`, kommen auch dort
+  die Werte daraus. Ein 403/404 am Dependencies-Endpunkt für PRs führt dann nicht mehr zu `unknown`, nur noch im
+  Fallback ohne Summary.
 
 ### Behoben
 

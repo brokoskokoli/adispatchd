@@ -817,8 +817,9 @@ function unknownDependencies(reason: string): Record<string, FieldResolution> {
 
 /**
  * `dependencies.*` from `issue_dependencies_summary` (WI-42): GitHub counts the
- * open (`blocked_by`) and all (`total_blocked_by`) blockers itself, cross-repo
- * and including blockers the identity cannot see. Empty (fields stay expensive,
+ * open (`blocked_by`) and all (`total_blocked_by`) blockers itself, cross-repo;
+ * that blockers the identity cannot see are counted is assumed (A4 in
+ * docs/manual-tests/github.md, not confirmed live). Empty (fields stay expensive,
  * resolved via {@link GitHubSourceAdapter.resolveFields}) if the summary is
  * missing or not plausible.
  */

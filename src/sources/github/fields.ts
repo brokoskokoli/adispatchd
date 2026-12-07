@@ -72,7 +72,7 @@ export const GITHUB_FIELD_DEFINITIONS: readonly FieldDefinition[] = Object.freez
   {
     name: 'dependencies.blocked_by_open',
     type: 'number',
-    description: 'Number of OPEN issues blocking this one (counted by GitHub, incl. blockers the identity cannot see)',
+    description: 'Number of OPEN issues blocking this one (counted by GitHub)',
     operators: NUMBER_OPS,
     expensive: true,
   },

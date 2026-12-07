@@ -390,7 +390,7 @@ Details: [docs/worker-protocol.md](docs/worker-protocol.md).
   (`/proc/<pid>/environ`) paralleler Runs lesen. Hoch- und niedrig-privilegierte Workflows in getrennten Instanzen unter
   getrennten Benutzern oder in Containern (WI-19) betreiben – das gilt auch für die Workspaces eines Hubs (ein Dienstbenutzer für alle). Mit `execute.type: container` sieht ein Worker nur die eigenen
   Mounts (Workspace, Kontext, Ausgabeverzeichnis, eigene Token-Dateien); Zugriff auf den Docker-Daemon entspricht root.
-- GitHub-Apps mit minimalen Rechten. Offene Blocker in Repositories ohne Zugriff zählt GitHub trotzdem mit (`issue_dependencies_summary`, seit WI-42); fehlt diese Zusammenfassung, führen fehlende Rechte bei Cross-Repo-Abhängigkeiten zu `unknown` (kein Start), nicht zu „0“.
+- GitHub-Apps mit minimalen Rechten. Die Zahl offener Blocker berechnet GitHub selbst (`issue_dependencies_summary`, seit WI-42); Blocker in Repositories ohne Zugriff zählen dabei laut Annahme A4 mit (noch nicht live bestätigt). Fehlt diese Zusammenfassung, führen fehlende Rechte bei Cross-Repo-Abhängigkeiten zu `unknown` (kein Start), nicht zu „0“.
 - Event-, Result- und Log-Inhalte werden in der UI nur als Text dargestellt.
 
 ## Betrieb

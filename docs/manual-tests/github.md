@@ -25,7 +25,7 @@ Inhalt:
 | A1 | `X-GitHub-Api-Version: 2026-03-10` wird akzeptiert und enthält die Dependencies-API. | `GITHUB_API_VERSION` in `src/sources/github/http.ts` | **bestätigt**: neueste unterstützte Version ([R1](#r1)) | T1, T11 |
 | A2 | `GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by` liefert ein Array von Issue-Objekten mit `state` und `repository_url`, paginiert über `Link` (`per_page` ≤ 100), Status 200/301/404/410. | `resolveDependencies` in `adapter.ts` | **bestätigt** ([R2](#r2)) | T11 |
 | A3 | Cross-Repo-Blocker erscheinen in der Liste, **sofern** die App Zugriff auf das Blocker-Repo hat. | dito | nicht dokumentiert | T12 |
-| A4 | `issue_dependencies_summary` zählt auch Blocker in Repos ohne App-Zugriff (`blocked_by`, falls offen, und `total_blocked_by`). Seit WI-42 kommen `dependencies.*` direkt aus dem Summary: ein unsichtbarer offener Blocker ergibt `blocked_by_open` ≥ 1, das Item ist **bekannt** (bisher `unknown`). Nur im Fallback ohne gültiges Summary gilt weiter: unsichtbare Blocker fehlen in der Liste (oder führen zu 403/404); ist `total_blocked_by` des frisch gelesenen Issues größer als die sichtbare Liste → `dependencies.status = unknown` (fail-closed). | `dependencyFields`, Fallback `resolveDependencies` | nicht dokumentiert ([R3](#r3), [R11](#r11)); dass das Summary unsichtbare Blocker mitzählt, ist **nicht** geprüft | T13 |
+| A4 | `issue_dependencies_summary` zählt auch Blocker in Repos ohne App-Zugriff (`blocked_by`, falls offen, und `total_blocked_by`). Seit WI-42 kommen `dependencies.*` direkt aus dem Summary: ein unsichtbarer offener Blocker ergibt `blocked_by_open` ≥ 1, das Item ist **bekannt** (bisher `unknown`). Nur im Fallback ohne gültiges Summary gilt weiter: unsichtbare Blocker fehlen in der Liste (oder führen zu 403/404); ist `total_blocked_by` des frisch gelesenen Issues größer als die sichtbare Liste → `dependencies.status = unknown` (fail-closed). | `dependencyFields`, Fallback `resolveDependencies` | nicht dokumentiert ([R3](#r3), [R11](#r11)); dass das Summary unsichtbare Blocker mitzählt, ist **nicht** geprüft (am 2026-12-07 gab es nur Cross-Repo-Blocker in einem öffentlichen Repo, also für jedes Token sichtbar). Beobachtet: Mit einem auf ein Repo beschränkten Token enthalten Summary **und** `blocked_by`-Liste einen offenen Blocker in einem anderen (öffentlichen) Repo desselben Owners | T13 |
 | A5 | `issue_dependencies_summary.blocked_by` = Anzahl **offener** Blocker, `total_blocked_by` = alle. Seit WI-42 die Quelle von `dependencies.blocked_by_open` bzw. `blocked_by_total` (Liste, Einzelabruf, Re-Read vor `on_start`). | `dependencyFields` in `adapter.ts` | Felder dokumentiert, Bedeutung **nicht** ([R3](#r3)); **bestätigt am 2026-12-07** an echten Daten (privates Repo, App-Identity, drei Issues, darunter ein Blocker in einem anderen Repo): `blocked_by` = genau die offenen, `total_blocked_by` = alle Blocker, auch repoübergreifend | T11, T14 |
 | A6 | Fehlende Rechte am Dependencies-Endpunkt → 403 (`Resource not accessible by integration`) oder 404. Beides → `unknown`. | dito | Endpunkt verlangt *Issues: read* ([R2](#r2)) | T13, T19 |
 | A7 | Benötigte App-Rechte: *Issues: read* (Lesen inkl. Dependencies), *Issues: write* (Labels/Kommentare an Issues), *Pull requests: write* (Labels/Kommentare an PRs über die Issues-API), *Metadata: read*. | Doku (`README.md`, `init`-Vorlage) | **teilweise anders**: Labels/Kommentare akzeptieren *Issues: write* **oder** *Pull requests: write*; die Dependencies-Endpunkte verlangen *Issues* read/write ([R4](#r4)) | T19 |
@@ -829,13 +829,15 @@ sleep 25; diag coder-test | grep "test_a:$N_FAIL"; api /blocks | jq '.blocks | l
 - PRs erscheinen im Listing (`type: pull_request`, `is_pull_request: true`), obwohl die Maintainer-App nur *Issues: read*
   hat ([R4](#r4)).
 - `reviewer-test` startet nur den PR. Ein Issue mit gleichem Label wird gefiltert.
-- Dependencies sind an PRs auflösbar (offen, nicht dokumentiert).
+- Dependencies sind an PRs auflösbar (offen, nicht dokumentiert). Seit WI-42 kommen die Werte aus
+  `issue_dependencies_summary` des PR-JSON der Liste, wenn es eines trägt; der Endpunkt wird dann nicht aufgerufen.
 
 **Schritte:**
 ```bash
 gh pr edit $A_PR -R $(repo orch-test-a) --add-label ready-for-review
 probe list test_a ready-for-review | jq '.[] | {key, type}'
 probe deps test_a $A_PR
+ghraw maintainer "/repos/$(repo orch-test-a)/issues?state=open&labels=ready-for-review" | jq ".[] | select(.number == $A_PR) | .issue_dependencies_summary"
 ghraw maintainer "/repos/$(repo orch-test-a)/issues/$A_PR/dependencies/blocked_by" -w '\nHTTP %{http_code}\n'
 sleep 25; diag reviewer-test | grep "test_a:$N_OK"          # Issue: dauerhaft filtered
 sleep 70; RUN=$(run_of test_a $A_PR); echo "PR-Run: ${RUN:-keiner}"; api /runs/$RUN | jq '{status, outcome, identity}'
@@ -844,11 +846,13 @@ gh pr view $A_PR -R $(repo orch-test-a) --json labels,comments --jq '{labels: [.
 
 **Erwartet:**
 - `list` enthält `$A_PR` mit `type: pull_request` und das Issue aus T4 (`$N_OK`) mit `type: issue`.
-- Für `deps` und den Rohaufruf gibt es zwei mögliche Ergebnisse:
+- **Notieren**, ob die Liste für den PR ein `issue_dependencies_summary` liefert. Wenn ja: `deps` gibt `status: ok`
+  mit den Werten des Summary, unabhängig vom Rohaufruf, und `reviewer-test` startet den PR (wie (a)).
+- Nur ohne Summary (Fallback) gibt es für `deps` zwei mögliche Ergebnisse; der Rohaufruf zeigt sie in jedem Fall:
   - (a) HTTP 200 `[]`, `status: ok`: Dependencies funktionieren an PRs.
   - (b) 404/403, `status: unknown`.
 
-  **Ergebnis notieren.** Bei (b) startet `reviewer-test` den PR nie (`filter_unknown`). Dann muss der Dependency-Filter
+  **Ergebnis notieren.** Bei (b) im Fallback startet `reviewer-test` den PR nie (`filter_unknown`). Dann muss der Dependency-Filter
   für PR-Workflows dokumentiert entfallen, siehe [5.2](#52-bei-abweichungen).
 - `diag reviewer-test`: Das Issue `test_a:$N_OK` ist `filtered` (`is_pull_request` = false), in jedem Planungsschritt.
 - Bei (a) gibt `run_of` einen Run für den PR. `diag` eignet sich dafür nicht: Es zeigt nur den letzten Schritt, und

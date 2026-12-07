@@ -800,8 +800,12 @@ export interface SourceAdapter {
    *   throwing, so filters evaluate to `unknown` (fail-closed, Spec §20.7).
    *   Only unexpected failures (e.g. aborted signal) may reject.
    * - Adapters keep NO cache across calls: every call reflects the external
-   *   state at call time. Related fields (e.g. all `dependencies.*`) should be
-   *   computed from one API round trip within a call.
+   *   state at call time. Exception: values the adapter already put into
+   *   {@link SourceItem.fields} when building the item (e.g. GitHub
+   *   `dependencies.*` from the issue list, WI-42) reflect that read; whoever
+   *   needs fresh values re-reads the item (`getItem`). Related fields (e.g.
+   *   all `dependencies.*`) should be computed from one API round trip within
+   *   a call.
    * - Callers request all expensive fields they need for an item in one call
    *   (once the first one is needed), hold the result only for the current
    *   planning step / view request, and never write it back into

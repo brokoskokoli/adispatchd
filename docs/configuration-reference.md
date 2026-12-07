@@ -2779,7 +2779,7 @@ unknown falls ein Kind unknown, sonst `false`. Ergebnis für den Start: **nur `t
 | `issue_type` | string | equals, not_equals, contains, in | | | Name des Issue-Typs (`type.name`, z. B. `Bug`, `Feature`, `Task`; nur bei Organisationen mit Issue-Typen); `null` ohne Typ |
 | `project.<Name>` | je Art (§4.7.1) | je Typ (§4.2) | | | Feld des in `sources.yaml` konfigurierten GitHub-Projekts; nur deklarierte Namen |
 | `dependencies.blocked_by_total` | number | equals, not_equals, in, greater_than, less_than | | nur Fallback | Anzahl blockierender Issues (native „blocked by“, inkl. Cross-Repo) |
-| `dependencies.blocked_by_open` | number | equals, not_equals, in, greater_than, less_than | | nur Fallback | davon offen (von GitHub gezählt, auch Blocker, die die Identity nicht sehen kann) |
+| `dependencies.blocked_by_open` | number | equals, not_equals, in, greater_than, less_than | | nur Fallback | davon offen (von GitHub gezählt; Blocker ohne Zugriff laut Annahme A4 mit) |
 | `dependencies.blocked` | boolean | equals, not_equals | | nur Fallback | mindestens ein Blocker offen |
 | `dependencies.status` | string | equals, not_equals, contains, in | | nur Fallback | `ok` = vollständig aufgelöst, sonst `unknown` (dieses Feld selbst ist dann bekannt) |
 | `linked_branches` | string[] | contains, in | | ja | unter „Development“ verlinkte Branches im selben Repository (§4.7.2); PRs: `[]` |
@@ -2789,9 +2789,10 @@ unknown falls ein Kind unknown, sonst `false`. Ergebnis für den Start: **nur `t
 | `work_pr_url` | string | equals, not_equals, contains, in | | ja | URL des `work_pr`-PRs; `null`, wenn keiner (Link-Ziel von `work_pr` in Views) |
 
 Die Abhängigkeiten kommen aus `issue_dependencies_summary` des gelesenen Issues (§4.5): `blocked_by_open` =
-`blocked_by`, `blocked_by_total` = `total_blocked_by`, `blocked` = `blocked_by > 0`, `status` = `ok`. GitHub zählt dort
-auch Blocker in Repositories, auf die die Identity keinen Zugriff hat; das Item ist dann trotzdem bekannt (bis 0.11.x
-war es in diesem Fall unknown). Gültig ist das Summary nur, wenn beide Werte ganze Zahlen ≥ 0 sind und
+`blocked_by`, `blocked_by_total` = `total_blocked_by`, `blocked` = `blocked_by > 0`, `status` = `ok`. GitHub berechnet die
+Zahlen selbst; Blocker in Repositories ohne Zugriff der Identity zählen dabei laut Annahme A4 mit (noch nicht live
+bestätigt, [manual-tests/github.md](manual-tests/github.md) T13). Das Item ist dann bekannt (bis 0.11.x war es in
+diesem Fall unknown). Gültig ist das Summary nur, wenn beide Werte ganze Zahlen ≥ 0 sind und
 `blocked_by ≤ total_blocked_by` gilt. Sonst – oder wenn es fehlt, etwa bei älteren GitHub-Versionen – greift der
 **Fallback**: Die Felder sind für dieses Item teuer, das Issue wird frisch gelesen und die Blocker-Liste
 (`…/dependencies/blocked_by`) geladen. Im Fallback sind die Abhängigkeiten unknown, wenn auch das frisch gelesene
