@@ -132,6 +132,8 @@ describe('Scheduler – planning step (Spec §7)', () => {
 
   it('an unknown filter result is not startable and does not block the next candidate', async () => {
     s.env.github.createIssue(REPO, { number: 8, labels: ['ready-for-coding'] });
+    // No usable summary for the item (WI-42): the REST fallback runs and is denied.
+    s.env.github.setDependencySummary(REPO, ISSUE, (c: { total_blocked_by: number }) => ({ total_blocked_by: c.total_blocked_by }));
     s.env.github.denyDependencies(REPO, ISSUE);
     const filter = `filter:
   all:
@@ -145,6 +147,64 @@ describe('Scheduler – planning step (Spec §7)', () => {
     expect(JSON.stringify(candidate(diag, ITEM_KEY).filter)).toContain('"value":"unknown"');
     expect(candidate(diag, 'repo_a:8').decision).toBe('started');
     expect(report.startedRunIds).toHaveLength(1);
+  });
+
+  it('WI-42: a dependency filter over N items needs no dependency or single-issue calls (summary from the list)', async () => {
+    s.env.github.createIssue('example/b', { number: 1, title: 'Open blocker' });
+    s.env.github.createIssue('example/b', { number: 2, title: 'Closed blocker', state: 'closed' });
+    s.env.github.createIssue(REPO, { number: 20, title: 'Open blocker here' });
+    const items = [ISSUE, 8, 9, 10, 11];
+    for (const n of items.slice(1)) s.env.github.createIssue(REPO, { number: n, labels: ['ready-for-coding'] });
+    for (const n of items) s.env.github.addBlockedBy(REPO, n, n % 2 === 0 ? REPO : 'example/b', n % 2 === 0 ? 20 : 1);
+    s.env.github.addBlockedBy(REPO, 9, 'example/b', 2);
+    const filter = `filter:
+  all:
+    - { field: labels, operator: contains, value: ready-for-coding }
+    - { field: dependencies.blocked_by_open, operator: equals, value: 0 }`;
+    s.workflow('coder', sourceWorkflow('coder', s.env.script('ok.sh', 'exit 0'), `max_concurrent: 5\n${filter}`));
+    const b = await s.build();
+    const before = s.env.github.requestCounts();
+    const report = await b.scheduler.planOnce();
+    const after = s.env.github.requestCounts();
+    const calls = (endpoint: string): number => (after[endpoint] ?? 0) - (before[endpoint] ?? 0);
+
+    expect(report.startedRunIds).toEqual([]);
+    const diag = b.scheduler.lastDiagnosis('coder');
+    expect(diag?.candidates.map((c) => c.decision)).toEqual(items.map(() => 'filtered'));
+    expect(JSON.stringify(candidate(diag, 'repo_a:9').filter)).toContain('"actual":1');
+    expect(calls('GET /repos/{o}/{r}/issues')).toBe(1);
+    expect(calls('GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by')).toBe(0);
+    expect(calls('GET /repos/{o}/{r}/issues/{n}')).toBe(0);
+  });
+
+  it('WI-42: the re-read before on_start uses the fresh summary: a blocker opened since the poll cancels the run', async () => {
+    s.env.github.createIssue('example/b', { number: 1, title: 'Blocker' });
+    const filter = `filter:
+  all:
+    - { field: labels, operator: contains, value: ready-for-coding }
+    - { field: dependencies.blocked_by_open, operator: equals, value: 0 }`;
+    s.workflow('coder', sourceWorkflow('coder', s.env.script('ok.sh', 'exit 0'), filter));
+    // Source lookup of the scheduler: the blocker is added right after the poll.
+    const polling = {
+      ...s.env.adapter,
+      fieldDefinitions: () => s.env.adapter.fieldDefinitions(),
+      parseItemRef: (ref: string) => s.env.adapter.parseItemRef(ref),
+      getItem: (id: string) => s.env.adapter.getItem(id),
+      resolveFields: (...a: Parameters<typeof s.env.adapter.resolveFields>) => s.env.adapter.resolveFields(...a),
+      listCandidates: async (...a: Parameters<typeof s.env.adapter.listCandidates>) => {
+        const listed = await s.env.adapter.listCandidates(...a);
+        s.env.github.addBlockedBy(REPO, ISSUE, 'example/b', 1);
+        return listed;
+      },
+    } as typeof s.env.adapter;
+    const b = await s.build({ sources: (id) => (id === 'repo_a' ? polling : undefined) });
+    const report = await b.scheduler.planOnce();
+    expect(report.startedRunIds).toHaveLength(1);
+    const run = await waitStatus(b, s.env, report.startedRunIds[0] as string, 'cancelled');
+    expect(run.finalReason).toContain('no longer matches');
+    expect(s.env.p.actions.listForRun(run.id)).toEqual([]); // on_start never ran
+    expect(s.env.github.labels(REPO, ISSUE)).toContain('ready-for-coding');
+    expect(s.env.github.requestCount('GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by')).toBe(0);
   });
 
   it('workflow priority wins over item priority', async () => {

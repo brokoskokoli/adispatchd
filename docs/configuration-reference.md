@@ -2696,8 +2696,8 @@ und `source.update` (`Ready` passt auf `ready`). Alle anderen String-Vergleiche 
   (Workflow: die Trigger-Source; View: nur Felder, die alle Sources der View mit gleicher Art deklarieren). Sonst
   Fehler `Unknown project field "…"` mit Grund (nicht deklariert / keine `project`-Einstellung / fehlt in Source X /
   Art unterschiedlich) und ggf. „did you mean …“.
-- Kann ein bekanntes Feld zur Laufzeit nicht ermittelt werden (fehlender API-Zugriff, z. B. Cross-Repo-Blocker
-  ohne Rechte, kein Zugriff aufs Projekt), ist es **unknown** – nie 0, leer oder `false` („fail closed“).
+- Kann ein bekanntes Feld zur Laufzeit nicht ermittelt werden (fehlender API-Zugriff, z. B. kein Zugriff aufs
+  Projekt), ist es **unknown** – nie 0, leer oder `false` („fail closed“).
   `workflow dry-run` zeigt pro Regel den Wert und den Grund, zusätzlich je Kandidat alle `project.*`-Werte bzw.
   deren Unknown-Grund.
 
@@ -2718,10 +2718,17 @@ unknown falls ein Kind unknown, sonst `false`. Ergebnis für den Start: **nur `t
 
 ### 4.5 Auswertungsreihenfolge, teure Felder, Pushdown
 
-- **Teure Felder** (GitHub: `dependencies.*`, `linked_branches`, `closing_prs`, `work_branch`, `work_pr`,
-  `work_pr_url`) stehen nicht in der Listenabfrage und werden lazy nachgeladen – pro Item in **einer** Anfragerunde
-  für alle benötigten teuren Felder (Dependencies per REST, die verknüpften Branches/PRs mit genau **einer**
-  GraphQL-Abfrage, beide parallel), gültig für einen Planungsschritt/View-Aufruf.
+- **Teure Felder** (GitHub: `linked_branches`, `closing_prs`, `work_branch`, `work_pr`, `work_pr_url`, im Fallback
+  auch `dependencies.*`) stehen nicht in der Listenabfrage und werden lazy nachgeladen – pro Item in **einer**
+  Anfragerunde für alle benötigten teuren Felder (die verknüpften Branches/PRs mit genau **einer** GraphQL-Abfrage,
+  Dependencies im Fallback per REST, beide parallel), gültig für einen Planungsschritt/View-Aufruf.
+- **`dependencies.*` bei GitHub (seit WI-42):** Die Werte kommen aus `issue_dependencies_summary` des Issues, aus dem
+  das Item gebaut wurde (Issue-Liste des Planungsschritts bzw. View-Aufrufs, Einzelabruf, Re-Read vor `on_start`).
+  Dann sind sie für dieses Item **billig**: kein weiterer GitHub-Aufruf, Auswertung schon im ersten (billigen)
+  Durchgang. Sie sind so aktuell wie diese Liste; wird ein Blocker geschlossen, sieht das der nächste
+  Planungsschritt, auch wenn sich das blockierte Issue selbst nicht ändert. Fehlt das Summary oder ist es
+  unplausibel (§4.7), bleiben die Felder für dieses Item teuer und werden wie bisher mit zwei REST-Aufrufen
+  aufgelöst. Pushdown gibt es für sie in keinem Fall.
 - Innerhalb von `all`/`any` werden zuerst Kinder ausgewertet, die nur billige Felder brauchen; sobald das Ergebnis
   feststeht, wird abgebrochen (Rest = `not_evaluated` in der Diagnose). Workflow-Filter laufen zweistufig: erst nur
   billige Felder (teure = unknown); ist das Ergebnis schon `true` oder `false`, ist es endgültig, nur bei unknown
@@ -2750,7 +2757,7 @@ unknown falls ein Kind unknown, sonst `false`. Ergebnis für den Start: **nur `t
 | Felder | Adapterfelder | Adapterfelder + `run.last_*` |
 | Shell | zusätzlich `shell_filter`, Conditions | nie |
 | Abschnitte | – | `sections[].filter` lokal auf den Items der View, `state` ohne Pushdown (§3.5.2) |
-| Zeitpunkt | jeder Planungsschritt; vor `on_start` erneut der billige Teil auf dem frisch gelesenen Item: `false` bricht den Run ohne Hooks ab, ebenso `unknown` durch ein billiges Feld, das die Source nicht ermitteln konnte (z. B. `project.*` ohne Zugriff); `unknown` nur durch teure Felder lässt ihn laufen | Öffnen/Refresh (Cache 30 s) |
+| Zeitpunkt | jeder Planungsschritt; vor `on_start` erneut der billige Teil auf dem frisch gelesenen Item (bei GitHub einschließlich `dependencies.*` aus dem frischen Summary, §4.5): `false` bricht den Run ohne Hooks ab, ebenso `unknown` durch ein billiges Feld, das die Source nicht ermitteln konnte (z. B. `project.*` ohne Zugriff); `unknown` nur durch teure Felder lässt ihn laufen | Öffnen/Refresh (Cache 30 s) |
 
 ### 4.7 Feldkatalog des GitHub-Adapters
 
@@ -2771,19 +2778,27 @@ unknown falls ein Kind unknown, sonst `false`. Ergebnis für den Start: **nur `t
 | `milestone` | string | equals, not_equals, contains, in | | | Titel des Milestones; `null` ohne Milestone |
 | `issue_type` | string | equals, not_equals, contains, in | | | Name des Issue-Typs (`type.name`, z. B. `Bug`, `Feature`, `Task`; nur bei Organisationen mit Issue-Typen); `null` ohne Typ |
 | `project.<Name>` | je Art (§4.7.1) | je Typ (§4.2) | | | Feld des in `sources.yaml` konfigurierten GitHub-Projekts; nur deklarierte Namen |
-| `dependencies.blocked_by_total` | number | equals, not_equals, in, greater_than, less_than | | ja | Anzahl blockierender Issues (native „blocked by“, inkl. Cross-Repo) |
-| `dependencies.blocked_by_open` | number | equals, not_equals, in, greater_than, less_than | | ja | davon offen; unknown ohne Zugriff |
-| `dependencies.blocked` | boolean | equals, not_equals | | ja | mindestens ein Blocker offen; unknown ohne Zugriff |
-| `dependencies.status` | string | equals, not_equals, contains, in | | ja | `ok` = vollständig aufgelöst, sonst `unknown` (dieses Feld selbst ist dann bekannt) |
+| `dependencies.blocked_by_total` | number | equals, not_equals, in, greater_than, less_than | | nur Fallback | Anzahl blockierender Issues (native „blocked by“, inkl. Cross-Repo) |
+| `dependencies.blocked_by_open` | number | equals, not_equals, in, greater_than, less_than | | nur Fallback | davon offen (von GitHub gezählt; Blocker ohne Zugriff laut Annahme A4 mit) |
+| `dependencies.blocked` | boolean | equals, not_equals | | nur Fallback | mindestens ein Blocker offen |
+| `dependencies.status` | string | equals, not_equals, contains, in | | nur Fallback | `ok` = vollständig aufgelöst, sonst `unknown` (dieses Feld selbst ist dann bekannt) |
 | `linked_branches` | string[] | contains, in | | ja | unter „Development“ verlinkte Branches im selben Repository (§4.7.2); PRs: `[]` |
 | `closing_prs` | object[] | – (nicht in Filtern) | | ja | PRs des Repositorys, die das Issue schließen: `{ number, state, head_ref, is_draft, url }` (§4.7.2); PRs: `[]` |
 | `work_branch` | string | equals, not_equals, contains, in | | ja | abgeleiteter Arbeits-Branch (§4.7.2); `null`, wenn keiner |
 | `work_pr` | number | equals, not_equals, in, greater_than, less_than | | ja | Nummer des ersten offenen schließenden PRs (Link → `work_pr_url`); `null`, wenn keiner |
 | `work_pr_url` | string | equals, not_equals, contains, in | | ja | URL des `work_pr`-PRs; `null`, wenn keiner (Link-Ziel von `work_pr` in Views) |
 
-Abhängigkeiten sind unknown, wenn die API-Zusammenfassung fehlt, ein Blocker einen unerwarteten Status hat oder die
-Identity weniger Blocker sieht, als GitHub meldet. „Offen ⇒ kein Start“ gilt nur, wenn der Filter das ausdrücklich
-verlangt (z. B. `dependencies.blocked_by_open equals 0`).
+Die Abhängigkeiten kommen aus `issue_dependencies_summary` des gelesenen Issues (§4.5): `blocked_by_open` =
+`blocked_by`, `blocked_by_total` = `total_blocked_by`, `blocked` = `blocked_by > 0`, `status` = `ok`. GitHub berechnet die
+Zahlen selbst; Blocker in Repositories ohne Zugriff der Identity zählen dabei laut Annahme A4 mit (noch nicht live
+bestätigt, [manual-tests/github.md](manual-tests/github.md) T13). Das Item ist dann bekannt (bis 0.11.x war es in
+diesem Fall unknown). Gültig ist das Summary nur, wenn beide Werte ganze Zahlen ≥ 0 sind und
+`blocked_by ≤ total_blocked_by` gilt. Sonst – oder wenn es fehlt, etwa bei älteren GitHub-Versionen – greift der
+**Fallback**: Die Felder sind für dieses Item teuer, das Issue wird frisch gelesen und die Blocker-Liste
+(`…/dependencies/blocked_by`) geladen. Im Fallback sind die Abhängigkeiten unknown, wenn auch das frisch gelesene
+Issue kein `total_blocked_by` hat, die Liste nicht lesbar ist (403/404/5xx/Rate-Limit), ein Blocker einen unerwarteten
+Status hat oder die Identity weniger Blocker sieht, als GitHub meldet. „Offen ⇒ kein Start“ gilt nur, wenn der Filter
+das ausdrücklich verlangt (z. B. `dependencies.blocked_by_open equals 0`).
 
 #### 4.7.1 Projektfelder `project.<Name>`
 

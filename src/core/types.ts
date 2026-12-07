@@ -487,9 +487,11 @@ export interface FieldDefinition {
   /** Operators that are meaningful for this field. */
   operators: readonly FilterOperator[];
   /**
-   * Expensive field: not contained in {@link SourceItem.fields} from
+   * Expensive field: usually not contained in {@link SourceItem.fields} from
    * `listCandidates`, must be resolved lazily via {@link SourceAdapter.resolveFields}
-   * (e.g. GitHub dependencies; Spec §7 step 5).
+   * (e.g. GitHub linked branches; Spec §7 step 5). If an adapter can fill it
+   * cheaply for some items (GitHub `dependencies.*` from the issue list, WI-42),
+   * the value in `fields` counts as cheap for that item.
    */
   expensive?: boolean;
   /**
@@ -798,8 +800,12 @@ export interface SourceAdapter {
    *   throwing, so filters evaluate to `unknown` (fail-closed, Spec §20.7).
    *   Only unexpected failures (e.g. aborted signal) may reject.
    * - Adapters keep NO cache across calls: every call reflects the external
-   *   state at call time. Related fields (e.g. all `dependencies.*`) should be
-   *   computed from one API round trip within a call.
+   *   state at call time. Exception: values the adapter already put into
+   *   {@link SourceItem.fields} when building the item (e.g. GitHub
+   *   `dependencies.*` from the issue list, WI-42) reflect that read; whoever
+   *   needs fresh values re-reads the item (`getItem`). Related fields (e.g.
+   *   all `dependencies.*`) should be computed from one API round trip within
+   *   a call.
    * - Callers request all expensive fields they need for an item in one call
    *   (once the first one is needed), hold the result only for the current
    *   planning step / view request, and never write it back into

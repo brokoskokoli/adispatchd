@@ -7,6 +7,8 @@
  * - `POST /app/installations/{id}/access_tokens` (verifies the RS256 app JWT)
  * - `GET  /repos/{o}/{r}/issues` (`state`, `labels`, `sort=created`, `direction`, pagination)
  * - `GET  /repos/{o}/{r}/issues/{n}`
+ *   (both with `issue_dependencies_summary` computed from the blocked-by relations, see
+ *   {@link FakeGitHub.includeDependencySummary} and {@link FakeGitHub.setDependencySummary})
  * - `GET  /repos/{o}/{r}/issues/{n}/dependencies/blocked_by` (pagination, cross-repo)
  * - `POST /repos/{o}/{r}/issues/{n}/labels`, `DELETE /repos/{o}/{r}/issues/{n}/labels/{name}`
  * - `GET|POST /repos/{o}/{r}/issues/{n}/comments` (pagination)
@@ -28,6 +30,8 @@
  *   }` with `linkedBranches` / `closedByPullRequestsReferences` of an issue or
  *   `headRefName`/`state` of a PR (WI-21), with `owner`/`name`/`number` taken
  *   from the variables only.
+ *
+ * Calls per endpoint: {@link FakeGitHub.requestCount} / {@link FakeGitHub.requestCounts}.
  *
  * Fault injection: {@link FakeGitHub.failNext}; access control:
  * {@link FakeGitHub.restrictRepo}, {@link FakeGitHub.denyDependencies},
@@ -71,6 +75,17 @@ export interface FakeIssueInit {
   closes?: number[];
   /** PRs: head branch lives in a fork (`isCrossRepository`). */
   crossRepository?: boolean;
+}
+
+/**
+ * `issue_dependencies_summary` as computed by the fake: `blocked_by` = open
+ * blockers, `total_blocked_by` = all, including blockers in restricted repos.
+ */
+export interface FakeDependencySummary {
+  blocked_by: number;
+  total_blocked_by: number;
+  blocking: number;
+  total_blocking: number;
 }
 
 /** Stored issue / pull request. Mutate via the helper methods. */
@@ -249,6 +264,8 @@ export class FakeGitHub {
   readonly fetch: FetchLike;
   /** Include `issue_dependencies_summary` in issue JSON (set false to simulate its absence). */
   includeDependencySummary = true;
+  /** `issue_dependencies_summary` per `repo#number`, replacing the computed one. */
+  private readonly summaryOverrides = new Map<string, (computed: FakeDependencySummary) => unknown>();
 
   private readonly clock: Clock;
   private readonly tokenTtlMs: number;
@@ -384,6 +401,17 @@ export class FakeGitHub {
   removeBlockedBy(repo: string, number: number, blockerRepo: string, blockerNumber: number): void {
     const issue = this.touch(this.issue(repo, number));
     issue.blockedBy = issue.blockedBy.filter((b) => !(b.repo === normalizeRepo(blockerRepo) && b.number === blockerNumber));
+  }
+
+  /**
+   * Answer `value` as `issue_dependencies_summary` of `repo#number` instead of
+   * the computed one (e.g. an implausible summary). A function receives the
+   * computed summary on every read; `undefined` restores the computed one.
+   */
+  setDependencySummary(repo: string, number: number, value: unknown): void {
+    const key = `${normalizeRepo(repo)}#${this.issue(repo, number).number}`;
+    if (value === undefined) this.summaryOverrides.delete(key);
+    else this.summaryOverrides.set(key, typeof value === 'function' ? (value as (c: FakeDependencySummary) => unknown) : () => value);
   }
 
   /** Open a pull request in `repo` (`isPullRequest` with head ref, optional "Closes #n"). */
@@ -614,6 +642,24 @@ export class FakeGitHub {
     const token = `ghp_fake${randomBytes(12).toString('hex')}`;
     this.tokens.set(token, { userLogin: login, expiresAt: Number.MAX_SAFE_INTEGER });
     return token;
+  }
+
+  /**
+   * Requests per endpoint, keyed like {@link fakeEndpoint} (e.g.
+   * `GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by`); pages count individually.
+   */
+  requestCounts(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const r of this.requests) {
+      const key = fakeEndpoint(r.method, r.path);
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  /** Number of requests to one endpoint (see {@link requestCounts}). */
+  requestCount(endpoint: string): number {
+    return this.requestCounts()[endpoint] ?? 0;
   }
 
   /** Number of installation tokens issued so far. */
@@ -1148,6 +1194,13 @@ export class FakeGitHub {
     const [owner, name] = issue.repo.split('/');
     const htmlUrl = `${this.webBaseUrl}/${issue.repo}/${issue.isPullRequest ? 'pull' : 'issues'}/${issue.number}`;
     const blockers = issue.blockedBy.map((b) => this.repoIssues(b.repo).get(b.number)).filter((b): b is FakeIssue => b !== undefined);
+    const summary: FakeDependencySummary = {
+      blocked_by: blockers.filter((b) => b.state === 'open').length,
+      total_blocked_by: blockers.length,
+      blocking: 0,
+      total_blocking: 0,
+    };
+    const override = this.summaryOverrides.get(`${issue.repo}#${issue.number}`);
     return {
       id: issue.id,
       number: issue.number,
@@ -1167,16 +1220,7 @@ export class FakeGitHub {
       milestone: issue.milestone !== null ? { title: issue.milestone, number: 1 } : null,
       type: issue.issueType !== null ? { name: issue.issueType } : null,
       ...(issue.isPullRequest ? { pull_request: { html_url: htmlUrl } } : {}),
-      ...(this.includeDependencySummary
-        ? {
-            issue_dependencies_summary: {
-              blocked_by: blockers.filter((b) => b.state === 'open').length,
-              total_blocked_by: blockers.length,
-              blocking: 0,
-              total_blocking: 0,
-            },
-          }
-        : {}),
+      ...(this.includeDependencySummary ? { issue_dependencies_summary: override ? override(summary) : summary } : {}),
       ...(withRepository ? { repository: { full_name: issue.repo, owner: { login: owner }, name } } : {}),
     };
   }
@@ -1236,6 +1280,19 @@ function actorOf(auth: IssuedToken | undefined): FakeTimelineActor {
   if (auth?.app) return { login: auth.app.login, type: 'Bot', viaAppId: auth.app.appId };
   if (auth?.userLogin) return { login: auth.userLogin, type: 'User' };
   return { login: 'test-bot[bot]', type: 'Bot' };
+}
+
+/**
+ * Endpoint of a request for {@link FakeGitHub.requestCounts}: method and path
+ * with owner/repository, numbers and label names replaced, e.g.
+ * `GET /repos/{o}/{r}/issues/{n}`.
+ */
+export function fakeEndpoint(method: string, path: string): string {
+  const template = path
+    .replace(/^\/repos\/[^/]+\/[^/]+/, '/repos/{o}/{r}')
+    .replace(/\/labels\/[^/]+$/, '/labels/{name}')
+    .replace(/\/\d+(?=\/|$)/g, '/{n}');
+  return `${method.toUpperCase()} ${template}`;
 }
 
 /**

@@ -10,7 +10,11 @@ const BOOLEAN_OPS = OPERATORS_BY_TYPE.boolean;
 const DATE_OPS = OPERATORS_BY_TYPE.date;
 const LIST_OPS = OPERATORS_BY_TYPE['string[]'];
 
-/** Names of the expensive dependency fields (resolved lazily via one API round trip). */
+/**
+ * Names of the dependency fields. Taken from `issue_dependencies_summary` of the
+ * listed/fetched issue (then cheap for that item, WI-42); only without a valid
+ * summary resolved lazily via one API round trip.
+ */
 export const DEPENDENCY_FIELDS = [
   'dependencies.blocked_by_total',
   'dependencies.blocked_by_open',
@@ -68,14 +72,14 @@ export const GITHUB_FIELD_DEFINITIONS: readonly FieldDefinition[] = Object.freez
   {
     name: 'dependencies.blocked_by_open',
     type: 'number',
-    description: 'Number of OPEN issues blocking this one; unknown without access',
+    description: 'Number of OPEN issues blocking this one (counted by GitHub)',
     operators: NUMBER_OPS,
     expensive: true,
   },
   {
     name: 'dependencies.blocked',
     type: 'boolean',
-    description: 'True if at least one blocker is open; unknown without access',
+    description: 'True if at least one blocker is open',
     operators: BOOLEAN_OPS,
     expensive: true,
   },

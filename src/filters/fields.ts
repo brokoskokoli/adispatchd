@@ -4,6 +4,8 @@
  *
  * - cheap fields come from `item.fields`; fields listed in `item.unknownFields`
  *   are `known: false` with the adapter's reason;
+ * - an expensive field the adapter already put into `item.fields` (e.g. GitHub
+ *   `dependencies.*` from the issue list, WI-42) is cheap for this item;
  * - on the first expensive field that is actually needed, ALL wanted expensive
  *   fields of the item are requested in one `resolveFields` call;
  * - results live only as long as this field source (one planning step / view
@@ -56,7 +58,7 @@ export function createItemFieldSource(item: SourceItem, options: ItemFieldSource
   const fetched = new Map<string, Promise<FieldResolution>>();
 
   const isExpensive = (field: string): boolean =>
-    !Object.hasOwn(extra, field) && defs.get(field)?.expensive === true;
+    !Object.hasOwn(extra, field) && !Object.hasOwn(item.fields, field) && defs.get(field)?.expensive === true;
 
   const fetchBatch = (field: string): void => {
     const batch = new Set<string>([field]);
@@ -100,7 +102,7 @@ export function createItemFieldSource(item: SourceItem, options: ItemFieldSource
         return isResolution(v) ? v : { known: true, value: v };
       }
       const def = defs.get(field);
-      if (def?.expensive) {
+      if (isExpensive(field)) {
         if (!fetched.has(field)) fetchBatch(field);
         return fetched.get(field) as Promise<FieldResolution>;
       }

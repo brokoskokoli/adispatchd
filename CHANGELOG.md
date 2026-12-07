@@ -3,6 +3,37 @@
 Alle nennenswerten Änderungen an `adispatchd` (Agent Dispatch Daemon). Format nach
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
+## [Unreleased]
+
+Geplant als 0.12.0 (geändertes Verhalten bei unsichtbaren Blockern; kein neues DB-Schema, kein neues Format).
+
+### Geändert
+
+- **GitHub-Abhängigkeiten aus der Issue-Liste** (WI-42). `dependencies.*` kommen jetzt aus
+  `issue_dependencies_summary` des Issues, aus dem das Item gebaut wurde (Liste des Planungsschritts bzw. View-Aufrufs,
+  Einzelabruf, Re-Read vor `on_start`): `blocked_by_open` = `blocked_by`, `blocked_by_total` = `total_blocked_by`.
+  Für solche Items sind die Felder billig – kein weiterer GitHub-Aufruf, Auswertung schon im ersten Filterdurchgang;
+  vor `on_start` prüft der Re-Read sie mit dem frischen Summary (ein inzwischen offener Blocker bricht den Run ohne
+  Hooks ab). Nur wenn das Summary fehlt oder unplausibel ist, gilt der bisherige Weg mit zwei REST-Aufrufen je Item
+  (fail closed).
+- **Blocker ohne Zugriff machen ein Item nicht mehr unknown.** Zählt GitHub einen Blocker in einem Repository, das
+  die Identity nicht lesen kann, war das Item bisher `unknown` (kein Start). GitHub berechnet die Zahl offener Blocker
+  selbst; Blocker ohne Zugriff zählen dabei laut Annahme A4 mit (noch nicht live bestätigt). Der Wert ist jetzt
+  bekannt: Ein offener unsichtbarer Blocker ergibt `blocked_by_open` ≥ 1, ein geschlossener zählt nicht. Im Fallback
+  ohne Summary bleibt es bei `unknown`.
+- **Abhängigkeiten an Pull Requests:** Trägt das PR-JSON der Liste ein `issue_dependencies_summary`, kommen auch dort
+  die Werte daraus. Ein 403/404 am Dependencies-Endpunkt für PRs führt dann nicht mehr zu `unknown`, nur noch im
+  Fallback ohne Summary.
+
+### Behoben
+
+- **Rate-Limit durch Abhängigkeiten.** Jeder Planungsschritt und jeder View-Aufruf las für jedes Item mit
+  `dependencies.*` im Filter oder in einer Spalte das Issue und die Blocker-Liste neu – zwei Anfragen je Item und
+  Schritt. Bei rund 100 offenen Items und `polling_interval: 60s` waren das mehr als 5000 Anfragen pro Stunde: Die
+  Identity der Sources lief ins Rate-Limit, danach waren `dependencies.*` unknown, nichts startete, und auch
+  Projektfeld-Updates und Optionslisten manueller Starts scheiterten. Jetzt kostet ein Planungsschritt dafür keine
+  zusätzliche Anfrage, unabhängig von der Länge der Warteschlange.
+
 ## [0.11.1] – 2026-11-15
 
 ### Behoben
