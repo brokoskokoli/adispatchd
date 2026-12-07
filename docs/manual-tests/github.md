@@ -25,8 +25,8 @@ Inhalt:
 | A1 | `X-GitHub-Api-Version: 2026-03-10` wird akzeptiert und enthält die Dependencies-API. | `GITHUB_API_VERSION` in `src/sources/github/http.ts` | **bestätigt**: neueste unterstützte Version ([R1](#r1)) | T1, T11 |
 | A2 | `GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by` liefert ein Array von Issue-Objekten mit `state` und `repository_url`, paginiert über `Link` (`per_page` ≤ 100), Status 200/301/404/410. | `resolveDependencies` in `adapter.ts` | **bestätigt** ([R2](#r2)) | T11 |
 | A3 | Cross-Repo-Blocker erscheinen in der Liste, **sofern** die App Zugriff auf das Blocker-Repo hat. | dito | nicht dokumentiert | T12 |
-| A4 | Blocker in Repos ohne App-Zugriff fehlen in der Liste (oder führen zu 403/404). `issue_dependencies_summary.total_blocked_by` des frisch gelesenen Issues zählt sie mit. Ist der Wert größer als die sichtbare Liste oder fehlt das Summary → `dependencies.status = unknown` (fail-closed). | `resolveDependencies` | nicht dokumentiert ([R3](#r3), [R11](#r11)) | T13 |
-| A5 | `issue_dependencies_summary.blocked_by` = Anzahl **offener** Blocker, `total_blocked_by` = alle. Genutzt wird nur `total_blocked_by`. | dito | Felder dokumentiert, Bedeutung **nicht** ([R3](#r3)) | T11, T14 |
+| A4 | `issue_dependencies_summary` zählt auch Blocker in Repos ohne App-Zugriff (`blocked_by`, falls offen, und `total_blocked_by`). Seit WI-42 kommen `dependencies.*` direkt aus dem Summary: ein unsichtbarer offener Blocker ergibt `blocked_by_open` ≥ 1, das Item ist **bekannt** (bisher `unknown`). Nur im Fallback ohne gültiges Summary gilt weiter: unsichtbare Blocker fehlen in der Liste (oder führen zu 403/404); ist `total_blocked_by` des frisch gelesenen Issues größer als die sichtbare Liste → `dependencies.status = unknown` (fail-closed). | `dependencyFields`, Fallback `resolveDependencies` | nicht dokumentiert ([R3](#r3), [R11](#r11)); dass das Summary unsichtbare Blocker mitzählt, ist **nicht** geprüft | T13 |
+| A5 | `issue_dependencies_summary.blocked_by` = Anzahl **offener** Blocker, `total_blocked_by` = alle. Seit WI-42 die Quelle von `dependencies.blocked_by_open` bzw. `blocked_by_total` (Liste, Einzelabruf, Re-Read vor `on_start`). | `dependencyFields` in `adapter.ts` | Felder dokumentiert, Bedeutung **nicht** ([R3](#r3)); **bestätigt am 2026-12-07** an echten Daten (privates Repo, App-Identity, drei Issues, darunter ein Blocker in einem anderen Repo): `blocked_by` = genau die offenen, `total_blocked_by` = alle Blocker, auch repoübergreifend | T11, T14 |
 | A6 | Fehlende Rechte am Dependencies-Endpunkt → 403 (`Resource not accessible by integration`) oder 404. Beides → `unknown`. | dito | Endpunkt verlangt *Issues: read* ([R2](#r2)) | T13, T19 |
 | A7 | Benötigte App-Rechte: *Issues: read* (Lesen inkl. Dependencies), *Issues: write* (Labels/Kommentare an Issues), *Pull requests: write* (Labels/Kommentare an PRs über die Issues-API), *Metadata: read*. | Doku (`README.md`, `init`-Vorlage) | **teilweise anders**: Labels/Kommentare akzeptieren *Issues: write* **oder** *Pull requests: write*; die Dependencies-Endpunkte verlangen *Issues* read/write ([R4](#r4)) | T19 |
 | A8 | Primäres Rate-Limit: 403/429 mit `x-ratelimit-remaining: 0` + `x-ratelimit-reset`. Sekundäres: 403/429 mit `retry-after` bzw. Meldung „rate limit“. | `GitHubHttpClient.toError` | **bestätigt** ([R8](#r8)) | T22 |
@@ -81,8 +81,9 @@ Quellen: [API Versions](https://docs.github.com/en/rest/about-the-rest-api/api-v
 
 <a id="r3"></a>**R3 – `issue_dependencies_summary`.** Das Feld ist Teil des Issue-Schemas (Get/Create/List) mit den
 Pflicht-Integern `blocked_by`, `blocking`, `total_blocked_by` und `total_blocking`. Die Bedeutung ist **nicht
-dokumentiert**. Dass `blocked_by` die offenen und `total_*` alle Blocker zählt, ist eine Annahme (A5, T11/T14).
-Ebenfalls nicht dokumentiert ist, ob unsichtbare Blocker mitzählen (A4, T13).
+dokumentiert**. Dass `blocked_by` die offenen und `total_*` alle Blocker zählt (A5, T11/T14), wurde am 2026-12-07 an
+echten Daten bestätigt, auch für einen Blocker in einem anderen Repo. Nicht dokumentiert und noch nicht geprüft ist, ob
+Blocker mitzählen, die die Identity nicht sehen kann (A4, T13).
 
 <a id="r4"></a>**R4 – Rechte je Endpunkt** (Kästen „Fine-grained access tokens“, Übersicht
 [Permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)):
@@ -877,7 +878,7 @@ diag coder-test | grep "test_a:$N_SAME"
 **Erwartet:**
 - View/`deps`: `status ok`, `blocked_by_total 1`, `blocked_by_open 1`, `blocked true`.
 - Die Rohliste enthält genau den Blocker mit `state: "open"` und `repository_url` `…/repos/<owner>/orch-test-a`.
-- Summary: `{"blocked_by": 1, "total_blocked_by": 1, …}` (A5: zuerst nur die Gesamtzahl).
+- Summary: `{"blocked_by": 1, "total_blocked_by": 1, …}` (A5). Die View-Werte stammen aus diesem Summary der Liste.
 - `coder-test`: `filtered` (Trace `dependencies.blocked_by_open` = 1, erwartet 0).
 - Gegenprobe A5: `gh issue close $A_BLOCKER -R $(repo orch-test-a)`. Danach ist die Summary `blocked_by: 0`,
   `total_blocked_by: 1`, und der nächste Poll startet `$N_SAME`. Den Blocker **wieder öffnen**
@@ -908,7 +909,7 @@ diag coder-test | grep "test_a:$N_CROSS"
 
 **Ist:** ☐ OK ☐ Abweichung: ……
 
-### T13 – Cross-Repo-Dependency **ohne** Zugriff → `unknown` (A4, A6, §20.7 fail-closed)
+### T13 – Cross-Repo-Dependency **ohne** Zugriff (A4, A6, §20.7)
 
 **Schritte:**
 ```bash
@@ -934,13 +935,19 @@ gh issue reopen $H_BLOCKER -R $(repo orch-test-hidden)
   - (a) HTTP 200 `[]` und Summary `total_blocked_by: 1` (A4 wie angenommen),
   - (b) 403/404,
   - (c) 200 mit dem Blocker trotz fehlender Installation.
-- Bei (a) und (b):
-  - View: Status `unknown`, die anderen Spalten `?`.
-  - `deps`: `blocked_by_*` mit `known: false` und Grund `… not visible to identity …` bzw. `dependencies unavailable …`.
-  - `coder-test`: `filter_unknown`, **kein Start**.
-- Auch nach dem Schließen des versteckten Blockers bleibt der Status `unknown`. Die App kann den Zustand nicht sehen,
-  bleibt also fail-closed.
-- Bei (c) ist A4 falsch: Das private Repo wäre über die Abhängigkeit lesbar. Unbedingt melden.
+- Summary, **festhalten**: Erwartet `{"blocked_by": 1, "total_blocked_by": 1, …}` (A4: GitHub zählt den unsichtbaren
+  Blocker mit). Dann, unabhängig von der Variante der Rohliste (seit WI-42):
+  - View: `ok / 1 / 1 / true`.
+  - `deps`: alle Felder `known: true` (`blocked_by_open` 1).
+  - `coder-test`: `filtered`, **kein Start**.
+  - Nach dem Schließen des versteckten Blockers: Summary `blocked_by: 0`, `total_blocked_by: 1`; View `ok / 1 / 0 /
+    false`, und der nächste Poll **startet** `$N_HID` (wie T14). Den Run zu Ende laufen lassen.
+- Zählt das Summary den unsichtbaren Blocker **nicht** (`total_blocked_by: 0`): sofort melden, siehe 5.2 („A4 Summary
+  zählt unsichtbare Blocker nicht“).
+- Fehlt das Summary (Fallback), gilt das alte Verhalten: Bei (a) und (b) View-Status `unknown`, die anderen Spalten
+  `?`; `deps` mit Grund `… not visible to identity …` bzw. `dependencies unavailable …`; `coder-test`
+  `filter_unknown`; auch nach dem Schließen des Blockers bleibt es `unknown`.
+- Bei (c) ist die Rohliste lesbar: Das private Repo wäre über die Abhängigkeit lesbar. Unbedingt melden.
 
 **Ist:** ☐ OK ☐ Abweichung: …… (Variante: ☐ a ☐ b ☐ c; Rohantwort ins Protokoll)
 
@@ -1004,7 +1011,7 @@ post /workflows/coder-test/start "{\"item\":\"$(issue_url orch-test-a $N_HID)\"}
 - Der 1. Start gibt `202` mit `triggerType: manual`, obwohl `ready-for-coding` fehlt (Filter wird umgangen).
 - Der 2. und 3. Start geben `409`, `error.code: lock_conflict`, `details.holderRunId` = Run des 1. Starts.
 - Eine fremde Repo-URL gibt `400 manual_item_invalid_ref`.
-- `$N_HID` (Dependency `unknown`) startet manuell (`202`), weil Filter umgangen werden. Danach erscheinen beide Runs in
+- `$N_HID` startet manuell (`202`), weil Filter umgangen werden. Danach erscheinen beide Runs in
   `runs coder-test` mit `manual`.
 - Der manuelle Run zählt zur Auslastung: `api /status | jq .usage`.
 
@@ -1164,7 +1171,8 @@ post /scheduler/resume >/dev/null
 **Erwartet:**
 - Über HTTP: Gate `paused`, geeignete Kandidaten `gate_closed`. Lokal: `test_a:$D` ist `would_start` mit
   `itemPriority: 50` und steht vor anderen Kandidaten.
-- `$D_HID` ist `filter_unknown`, `$D_SAME` ist `filtered` (Trace `dependencies.blocked_by_open` = 1).
+- `$D_HID` und `$D_SAME` sind `filtered` (Trace `dependencies.blocked_by_open` = 1; `$D_HID` seit WI-42 nicht mehr
+  `filter_unknown`, weil das Summary den unsichtbaren Blocker zählt).
   Nach `resume` bleiben beide ohne Run; zum Aufräumen `ready-for-coding` wieder entfernen.
 - Blockierte Items erscheinen als `blocked`, aktive als `locked`.
 - Labels, Kommentare und Runs bleiben unverändert (`unverändert`).
@@ -1484,7 +1492,7 @@ Zusätzlich die offenen Fragen beantworten:
 | Frage | Testfall | Antwort |
 |---|---|---|
 | Blocker ohne Zugriff: Variante a/b/c? Summary zählt sie mit? | T13 | |
-| `issue_dependencies_summary.blocked_by` = offene Blocker? | T11, T14 | |
+| `issue_dependencies_summary.blocked_by` = offene Blocker? | T11, T14 | ja (2026-12-07, A5) |
 | Dependencies an PRs: 200 oder 404/403? | T10 | |
 | Labels/Kommentare an PRs nur mit *Issues: write*? | T19d | |
 | `user.type = Bot`, `performed_via_github_app.id = App-ID`? | T6 | |
@@ -1511,8 +1519,8 @@ Vorgehen nach `docs/conventions.md`:
 | A2/A3 andere Form der Blocker-Liste, Pagination | `resolveDependencies` (`src/sources/github/adapter.ts`), `FakeGitHub` Dependencies (`src/sources/github/testing/`) |
 | A4 Variante b (403/404) | nichts nötig, fail-closed über den `catch`. Nur Fake ergänzen (`denyDependencies`) |
 | A4 Variante c (Blocker trotz fehlendem Zugriff sichtbar) | sicherheitsrelevant: als GitHub-Verhalten dokumentieren. Der Adapter bleibt korrekt (zählt), aber Spec §20.7 und README ergänzen |
-| A4 Summary zählt unsichtbare Blocker **nicht** | **kritisch**: fail-closed greift nicht, `blocked_by_open` wäre 0 → Start trotz Blocker. Mit App-Rechten ist das nicht erkennbar. Sofort dokumentieren (README, Spec §6/§20.7), dass alle Blocker-Repos für die Source-Identity installiert sein **müssen**. Code-Entscheidung als eigenes Work-Item: z. B. Option, Cross-Repo-Abhängigkeiten nur aus konfigurierten Sources zu akzeptieren |
-| A5 Semantik vertauscht | nur relevant, falls der Code `blocked_by` nutzt (derzeit nicht) |
+| A4 Summary zählt unsichtbare Blocker **nicht** | **kritisch**: Seit WI-42 kommt `blocked_by_open` direkt aus dem Summary und wäre 0 → Start trotz Blocker (auch der Fallback erkennt es dann nicht). Mit App-Rechten ist das nicht erkennbar. Sofort dokumentieren (README, Spec §6/§20.7), dass alle Blocker-Repos für die Source-Identity installiert sein **müssen**. Code-Entscheidung als eigenes Work-Item: z. B. Option, Cross-Repo-Abhängigkeiten nur aus konfigurierten Sources zu akzeptieren |
+| A5 Semantik vertauscht | am 2026-12-07 bestätigt, nicht vertauscht. Ändert GitHub sie, betrifft das `dependencyFields` (`src/sources/github/adapter.ts`): `blocked_by_open` kommt seit WI-42 direkt aus `blocked_by` |
 | A6 anderer Status bei fehlendem Recht | `GitHubHttpClient.toError` (Klassifikation). Für Dependencies unkritisch, jeder Fehler → `unknown` |
 | A7 PR-Rechte | Doku: Tabelle 1.3, `README.md` („Rechte: …“), Kommentar in `src/cli/init-templates.ts` (`IDENTITIES_YAML`) |
 | A8 Rate-Limit-Header anders | `GitHubHttpClient.toError` / `retryAfter`, `http.test.ts` |
