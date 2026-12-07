@@ -3,9 +3,9 @@
 Alle nennenswerten Änderungen an `adispatchd` (Agent Dispatch Daemon). Format nach
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [Semantic Versioning](https://semver.org/lang/de/).
 
-## [Unreleased]
+## [0.12.0] – 2026-12-07
 
-Geplant als 0.12.0 (geändertes Verhalten bei unsichtbaren Blockern; kein neues DB-Schema, kein neues Format).
+Geändertes Verhalten bei unsichtbaren Blockern; kein neues DB-Schema, kein neues Format.
 
 ### Geändert
 
@@ -642,6 +642,7 @@ Erste veröffentlichte Version.
 - CLI `adispatch` (`init`, `start`, `status`, `pause`/`resume`, `drain`, `cancel-all`, `config validate|reload`,
   `workflow dry-run`, `service install|status|uninstall` für systemd).
 
+[0.12.0]: https://github.com/brokoskokoli/adispatchd/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/brokoskokoli/adispatchd/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/brokoskokoli/adispatchd/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/brokoskokoli/adispatchd/compare/v0.10.0...v0.10.1
