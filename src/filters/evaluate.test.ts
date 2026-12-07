@@ -290,6 +290,23 @@ describe('createItemFieldSource', () => {
     expect(item.fields).not.toHaveProperty('dependencies.blocked_by_open');
   });
 
+  it('treats an expensive field the adapter already put into item.fields as cheap for that item (WI-42)', async () => {
+    const resolveFields = vi.fn(async () => ({}));
+    const withDeps = {
+      ...item,
+      fields: { ...item.fields, 'dependencies.blocked_by_open': 0, 'dependencies.blocked_by_total': 2 },
+    };
+    const src = createItemFieldSource(withDeps, { definitions, resolveFields, wantedFields: [...collectFields(filter), 'dependencies.status'] });
+    expect(src.isExpensive?.('dependencies.blocked_by_open')).toBe(false);
+    expect(src.isExpensive?.('dependencies.status')).toBe(true);
+    expect(await src.resolve('dependencies.blocked_by_total')).toEqual({ known: true, value: 2 });
+    expect((await evaluateFilter(filter, src)).value).toBe(true);
+    expect(resolveFields).not.toHaveBeenCalled();
+    // Still expensive where missing: the batch contains only the missing field.
+    await src.resolve('dependencies.status');
+    expect(resolveFields.mock.calls.map((c) => (c as unknown[])[1])).toEqual([['dependencies.status']]);
+  });
+
   it('does not call the adapter when cheap fields already decide', async () => {
     const resolveFields = vi.fn(async () => ({}));
     const src = createItemFieldSource(

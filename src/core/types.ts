@@ -487,9 +487,11 @@ export interface FieldDefinition {
   /** Operators that are meaningful for this field. */
   operators: readonly FilterOperator[];
   /**
-   * Expensive field: not contained in {@link SourceItem.fields} from
+   * Expensive field: usually not contained in {@link SourceItem.fields} from
    * `listCandidates`, must be resolved lazily via {@link SourceAdapter.resolveFields}
-   * (e.g. GitHub dependencies; Spec §7 step 5).
+   * (e.g. GitHub linked branches; Spec §7 step 5). If an adapter can fill it
+   * cheaply for some items (GitHub `dependencies.*` from the issue list, WI-42),
+   * the value in `fields` counts as cheap for that item.
    */
   expensive?: boolean;
   /**

@@ -341,7 +341,8 @@ export class GitHubSourceAdapter implements SourceAdapter {
     options: { signal?: AbortSignal } = {},
   ): Promise<Record<string, FieldResolution>> {
     const out: Record<string, FieldResolution> = {};
-    const wantsDependencies = fields.some((f) => (DEPENDENCY_FIELDS as readonly string[]).includes(f));
+    // Dependencies taken from the issue's summary at build time are already in `item.fields` (WI-42).
+    const wantsDependencies = fields.some((f) => (DEPENDENCY_FIELDS as readonly string[]).includes(f) && !Object.hasOwn(item.fields, f));
     const wantsLinked = fields.some((f) => (LINKED_FIELDS as readonly string[]).includes(f));
     // Both groups are fetched in parallel: dependencies via REST, linked branches/PRs via one GraphQL query.
     const [dependencies, linked] = await Promise.all([
@@ -648,6 +649,10 @@ export class GitHubSourceAdapter implements SourceAdapter {
 
   // -------------------------------------------------------------------------
 
+  /**
+   * Fallback for items whose issue JSON had no valid `issue_dependencies_summary`
+   * (WI-42): fresh issue plus the visible blocker list, fail closed.
+   */
   private async resolveDependencies(item: SourceItem, signal: AbortSignal | undefined): Promise<Record<string, FieldResolution>> {
     this.assertOwnItem(item);
     let issue: GitHubIssueJson | null;
@@ -760,6 +765,7 @@ export class GitHubSourceAdapter implements SourceAdapter {
         state_reason: typeof issue.state_reason === 'string' ? issue.state_reason : null,
         milestone: typeof issue.milestone?.title === 'string' ? issue.milestone.title : null,
         issue_type: typeof issue.type?.name === 'string' ? issue.type.name : null,
+        ...dependencyFields(issue),
       },
     };
   }
@@ -807,6 +813,29 @@ function unknownDependencies(reason: string): Record<string, FieldResolution> {
     // The status itself is always known: it says that the others are not.
     'dependencies.status': { known: true, value: 'unknown' },
   };
+}
+
+/**
+ * `dependencies.*` from `issue_dependencies_summary` (WI-42): GitHub counts the
+ * open (`blocked_by`) and all (`total_blocked_by`) blockers itself, cross-repo
+ * and including blockers the identity cannot see. Empty (fields stay expensive,
+ * resolved via {@link GitHubSourceAdapter.resolveFields}) if the summary is
+ * missing or not plausible.
+ */
+function dependencyFields(issue: GitHubIssueJson): Record<string, FieldValue> {
+  const open = issue.issue_dependencies_summary?.blocked_by;
+  const total = issue.issue_dependencies_summary?.total_blocked_by;
+  if (!isCount(open) || !isCount(total) || open > total) return {};
+  return {
+    'dependencies.blocked_by_total': total,
+    'dependencies.blocked_by_open': open,
+    'dependencies.blocked': open > 0,
+    'dependencies.status': 'ok',
+  };
+}
+
+function isCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0;
 }
 
 function labelNames(issue: GitHubIssueJson): string[] {

@@ -56,8 +56,12 @@ describe('listCandidates / getItem', () => {
       state_reason: null,
       milestone: null,
       issue_type: null,
+      // From issue_dependencies_summary of the list (WI-42).
+      'dependencies.blocked_by_total': 0,
+      'dependencies.blocked_by_open': 0,
+      'dependencies.blocked': false,
+      'dependencies.status': 'ok',
     });
-    for (const f of DEPENDENCY_FIELDS) expect(issue.fields).not.toHaveProperty(f);
     expect(pr).toMatchObject({ type: 'pull_request', url: 'https://github.com/example/project-a/pull/2' });
     expect(pr.fields.is_pull_request).toBe(true);
   });
@@ -128,24 +132,145 @@ describe('listCandidates / getItem', () => {
   });
 });
 
-describe('resolveFields / dependencies', () => {
+const BLOCKED_BY = 'GET /repos/{o}/{r}/issues/{n}/dependencies/blocked_by';
+const ISSUE_GET = 'GET /repos/{o}/{r}/issues/{n}';
+
+/** Values of all dependency fields as `resolveFields` returns them. */
+function known(total: number, open: number): Record<string, { known: true; value: number | boolean | string }> {
+  return {
+    'dependencies.blocked_by_total': { known: true, value: total },
+    'dependencies.blocked_by_open': { known: true, value: open },
+    'dependencies.blocked': { known: true, value: open > 0 },
+    'dependencies.status': { known: true, value: 'ok' },
+  };
+}
+
+describe('dependencies from issue_dependencies_summary (WI-42)', () => {
+  /** Item `n` from the list, its dependency fields and what `resolveFields` returns – without extra calls. */
+  async function listed(n: number): Promise<{ fields: Record<string, unknown>; resolved: Record<string, unknown> }> {
+    const item = (await adapter.listCandidates()).find((i) => i.itemId === String(n));
+    if (!item) throw new Error(`item ${n} not listed`);
+    const resolved = await adapter.resolveFields(item, [...DEPENDENCY_FIELDS]);
+    const fields = Object.fromEntries(DEPENDENCY_FIELDS.map((f) => [f, item.fields[f]]));
+    expect(github.requestCount(BLOCKED_BY)).toBe(0);
+    expect(github.requestCount(ISSUE_GET)).toBe(0);
+    return { fields, resolved };
+  }
+
+  it('no blockers', async () => {
+    github.createIssue(REPO);
+    const { fields, resolved } = await listed(1);
+    expect(fields).toEqual({
+      'dependencies.blocked_by_total': 0,
+      'dependencies.blocked_by_open': 0,
+      'dependencies.blocked': false,
+      'dependencies.status': 'ok',
+    });
+    expect(resolved).toEqual(known(0, 0));
+  });
+
+  it('only closed blockers (blocked_by 0, total 2)', async () => {
+    github.createIssue(REPO);
+    for (const n of [2, 3]) {
+      github.createIssue(REPO, { number: n, state: 'closed' });
+      github.addBlockedBy(REPO, 1, REPO, n);
+    }
+    expect((await listed(1)).resolved).toEqual(known(2, 0));
+  });
+
+  it('open and closed blockers mixed', async () => {
+    github.createIssue(REPO);
+    github.createIssue(REPO, { number: 2 });
+    github.createIssue(REPO, { number: 3, state: 'closed' });
+    github.createIssue(REPO, { number: 4 });
+    for (const n of [2, 3, 4]) github.addBlockedBy(REPO, 1, REPO, n);
+    expect((await listed(1)).resolved).toEqual(known(3, 2));
+  });
+
+  it('cross-repo blockers; closing one is seen by the next listing', async () => {
+    github.createIssue(REPO);
+    github.createIssue(OTHER, { title: 'Blocker' });
+    github.createIssue(OTHER, { title: 'Done blocker', state: 'closed' });
+    github.addBlockedBy(REPO, 1, OTHER, 1);
+    github.addBlockedBy(REPO, 1, OTHER, 2);
+    expect((await listed(1)).resolved).toEqual(known(2, 1));
+    github.closeIssue(OTHER, 1);
+    expect((await listed(1)).resolved).toEqual(known(2, 0));
+  });
+
+  it('a blocker in a repository without access is counted: known, not unknown (behaviour change)', async () => {
+    github.createIssue(REPO);
+    github.createIssue(OTHER);
+    github.addBlockedBy(REPO, 1, OTHER, 1);
+    github.restrictRepo(OTHER);
+    expect((await listed(1)).resolved).toEqual(known(1, 1));
+  });
+
+  it('getItem (single fetch) uses the summary of the fetched issue', async () => {
+    github.createIssue(REPO);
+    github.createIssue(OTHER);
+    github.addBlockedBy(REPO, 1, OTHER, 1);
+    const it1 = await item(1);
+    expect(it1.fields['dependencies.blocked_by_open']).toBe(1);
+    expect(await adapter.resolveFields(it1, ['dependencies.blocked', 'dependencies.status'])).toEqual({
+      'dependencies.blocked': { known: true, value: true },
+      'dependencies.status': { known: true, value: 'ok' },
+    });
+    expect(github.requestCount(ISSUE_GET)).toBe(1);
+    expect(github.requestCount(BLOCKED_BY)).toBe(0);
+  });
+
+  it('a missing or implausible summary leaves the fields expensive and uses the REST fallback', async () => {
+    github.createIssue(REPO);
+    github.createIssue(OTHER);
+    github.addBlockedBy(REPO, 1, OTHER, 1);
+    const invalid: unknown[] = [
+      null,
+      {},
+      { blocked_by: 2, total_blocked_by: 1 },
+      { blocked_by: -1, total_blocked_by: 1 },
+      { blocked_by: 0.5, total_blocked_by: 1 },
+      { blocked_by: '1', total_blocked_by: 1 },
+    ];
+    for (const summary of invalid) {
+      // The fresh read in the fallback still sees the real total (as GitHub would).
+      github.setDependencySummary(REPO, 1, (computed: { total_blocked_by: number }) =>
+        summary === null || typeof summary !== 'object' ? summary : { total_blocked_by: computed.total_blocked_by, ...summary },
+      );
+      const [listedItem] = await adapter.listCandidates();
+      for (const f of DEPENDENCY_FIELDS) expect(listedItem?.fields, JSON.stringify(summary)).not.toHaveProperty(f);
+      const before = github.requestCounts();
+      const res = await adapter.resolveFields(listedItem as SourceItem, [...DEPENDENCY_FIELDS]);
+      const after = github.requestCounts();
+      expect((after[BLOCKED_BY] ?? 0) - (before[BLOCKED_BY] ?? 0), JSON.stringify(summary)).toBe(1);
+      expect((after[ISSUE_GET] ?? 0) - (before[ISSUE_GET] ?? 0), JSON.stringify(summary)).toBe(1);
+      // Without any summary the fresh read cannot verify completeness either: fail closed as before.
+      if (summary === null) expect(res['dependencies.status']).toEqual({ known: true, value: 'unknown' });
+      else expect(res).toEqual(known(1, 1));
+    }
+  });
+});
+
+describe('dependencies fallback without a valid summary (two REST calls, fail closed)', () => {
+  /** The summary lacks `blocked_by` (implausible): the fields stay expensive, the fresh read still has the total. */
+  function withoutOpenCount(n: number): void {
+    github.setDependencySummary(REPO, n, (computed: { total_blocked_by: number }) => ({ total_blocked_by: computed.total_blocked_by }));
+  }
+
   it('scenario 3: cross-repo open blocker → blocked_by_open=1; after closing → 0', async () => {
     github.createIssue(REPO, { labels: ['ready-for-coding'] });
     github.createIssue(OTHER, { title: 'Blocker' });
     github.createIssue(OTHER, { title: 'Done blocker', state: 'closed' });
     github.addBlockedBy(REPO, 1, OTHER, 1);
     github.addBlockedBy(REPO, 1, OTHER, 2);
+    withoutOpenCount(1);
 
     const [candidate] = await adapter.listCandidates();
     const before = await adapter.resolveFields(candidate as SourceItem, [...DEPENDENCY_FIELDS]);
-    expect(before).toEqual({
-      'dependencies.blocked_by_total': { known: true, value: 2 },
-      'dependencies.blocked_by_open': { known: true, value: 1 },
-      'dependencies.blocked': { known: true, value: true },
-      'dependencies.status': { known: true, value: 'ok' },
-    });
+    expect(before).toEqual(known(2, 1));
     // One API round trip for all dependency fields.
-    expect(github.requests.filter((r) => r.path.endsWith('/dependencies/blocked_by'))).toHaveLength(1);
+    expect(github.requestCount(BLOCKED_BY)).toBe(1);
+    expect(github.requestCount(ISSUE_GET)).toBe(1);
 
     github.closeIssue(OTHER, 1);
     const [next] = await adapter.listCandidates();
@@ -159,6 +284,7 @@ describe('resolveFields / dependencies', () => {
   it('does not cache across calls', async () => {
     github.createIssue(REPO);
     github.createIssue(OTHER);
+    withoutOpenCount(1);
     const it1 = await item(1);
     expect((await adapter.resolveFields(it1, ['dependencies.blocked_by_open']))['dependencies.blocked_by_open']).toEqual({
       known: true,
@@ -173,6 +299,7 @@ describe('resolveFields / dependencies', () => {
 
   it('missing access (403) yields unknown, not 0', async () => {
     github.createIssue(REPO);
+    withoutOpenCount(1);
     github.denyDependencies(REPO, 1);
     const res = await adapter.resolveFields(await item(1), [...DEPENDENCY_FIELDS]);
     expect(res['dependencies.blocked_by_open']).toMatchObject({ known: false });
@@ -187,6 +314,7 @@ describe('resolveFields / dependencies', () => {
     github.createIssue(OTHER);
     github.addBlockedBy(REPO, 1, OTHER, 1);
     github.restrictRepo(OTHER);
+    withoutOpenCount(1);
     const res = await adapter.resolveFields(await item(1), ['dependencies.blocked_by_open', 'dependencies.status']);
     expect(res['dependencies.blocked_by_open']).toMatchObject({ known: false, reason: expect.stringContaining('not visible') });
     expect(res['dependencies.status']).toEqual({ known: true, value: 'unknown' });
@@ -195,6 +323,7 @@ describe('resolveFields / dependencies', () => {
   it('stays fail-closed for copied items and blockers added after listing', async () => {
     github.createIssue(REPO);
     github.createIssue(OTHER);
+    withoutOpenCount(1);
     const [listed] = await adapter.listCandidates();
     const copy = structuredClone(listed) as SourceItem; // e.g. rebuilt from persistence
     github.addBlockedBy(REPO, 1, OTHER, 1);
@@ -209,7 +338,9 @@ describe('resolveFields / dependencies', () => {
   it('missing issue_dependencies_summary yields unknown', async () => {
     github.createIssue(REPO);
     github.includeDependencySummary = false;
-    const res = await adapter.resolveFields(await item(1), ['dependencies.blocked_by_open', 'dependencies.status']);
+    const it1 = await item(1);
+    for (const f of DEPENDENCY_FIELDS) expect(it1.fields).not.toHaveProperty(f);
+    const res = await adapter.resolveFields(it1, ['dependencies.blocked_by_open', 'dependencies.status']);
     expect(res['dependencies.blocked_by_open']).toMatchObject({ known: false, reason: expect.stringContaining('summary') });
     expect(res['dependencies.status']).toEqual({ known: true, value: 'unknown' });
   });
@@ -220,6 +351,7 @@ describe('resolveFields / dependencies', () => {
       const b = github.createIssue(OTHER, { state: i < 5 ? 'open' : 'closed' });
       github.addBlockedBy(REPO, 1, OTHER, b.number);
     }
+    withoutOpenCount(1);
     const it1 = await item(1);
     expect(await adapter.resolveFields(it1, ['dependencies.blocked_by_total', 'dependencies.blocked_by_open'])).toEqual({
       'dependencies.blocked_by_total': { known: true, value: 120 },
@@ -233,6 +365,7 @@ describe('resolveFields / dependencies', () => {
 
   it('404 / 5xx / rate limit on the dependency endpoint yield unknown', async () => {
     github.createIssue(REPO);
+    withoutOpenCount(1);
     const it1 = await item(1);
     for (const status of [404, 500, 429]) {
       github.failNext({ path: /blocked_by$/ }, { status, headers: status === 429 ? { 'retry-after': '1' } : {} });
@@ -246,7 +379,7 @@ describe('resolveFields / dependencies', () => {
     const res = await adapter.resolveFields(await item(1), ['labels', 'nope']);
     expect(res.labels).toEqual({ known: true, value: ['a'] });
     expect(res.nope).toMatchObject({ known: false });
-    expect(github.requests.some((r) => r.path.endsWith('blocked_by'))).toBe(false);
+    expect(github.requestCount(BLOCKED_BY)).toBe(0);
   });
 });
 
@@ -389,7 +522,7 @@ describe('with GitHub App credentials', () => {
     github.createIssue(OTHER);
     github.addBlockedBy(REPO, 1, OTHER, 1);
 
-    const [it1] = await a.listCandidates();
+    let [it1] = await a.listCandidates();
     const deps = await a.resolveFields(it1 as SourceItem, ['dependencies.blocked_by_open']);
     expect(deps['dependencies.blocked_by_open']).toEqual({ known: true, value: 1 });
     const marker = commentMarker('run-1', 'a1');
@@ -407,7 +540,9 @@ describe('with GitHub App credentials', () => {
     expect(github.tokenRequestCount()).toBe(issuedBefore + 1);
     expect(github.labels(REPO, 1)).toContain('coding');
 
-    // Force failures that end up in warn logs / errors.
+    // Force failures that end up in warn logs / errors (dependency fallback without a valid summary).
+    github.setDependencySummary(REPO, 1, { total_blocked_by: 1 });
+    [it1] = await a.listCandidates();
     github.denyDependencies(REPO);
     await a.resolveFields(it1 as SourceItem, ['dependencies.status']);
     github.failNext({ path: /comments$/ }, { status: 500 });
